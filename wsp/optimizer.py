@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import queue
 import random
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
@@ -16,6 +20,35 @@ from wsp.types import (
     TurnRecord,
 )
 from wsp.writers.base import WriterLLM, parse_writer_response
+
+
+DEFAULT_MAX_TURNS = 100
+DEFAULT_SEARCH_TIMEOUT_SEC = 900.0
+
+
+def _generate_before(
+    writer: WriterLLM, system_prompt: str, messages: list[dict[str, Any]], deadline: float
+) -> str | None:
+    result: queue.Queue[str | Exception] = queue.Queue(maxsize=1)
+
+    def generate() -> None:
+        if time.monotonic() >= deadline:
+            return
+        try:
+            result.put(writer.generate(system_prompt, messages))
+        except Exception as exc:
+            result.put(exc)
+
+    if time.monotonic() >= deadline:
+        return None
+    threading.Thread(target=generate, daemon=True).start()
+    try:
+        reply = result.get(timeout=max(0.0, deadline - time.monotonic()))
+    except queue.Empty:
+        return None
+    if isinstance(reply, Exception):
+        raise reply
+    return reply
 
 
 def split_dataset(
@@ -52,12 +85,20 @@ class WSPOptimizer:
         seed: int = 42,
         run_dir: Optional[str] = None,
         on_turn: Optional[Callable[[TurnRecord], None]] = None,
+        max_turns: int = DEFAULT_MAX_TURNS,
+        search_timeout_sec: float = DEFAULT_SEARCH_TIMEOUT_SEC,
     ) -> None:
         self.backend = backend
         self.writer = writer
         self.metric = metric
         self.task_description = task_description
+        if max_passes < 0 or max_turns < 1:
+            raise ValueError("max_passes must be nonnegative and max_turns must be positive.")
+        if not math.isfinite(search_timeout_sec) or search_timeout_sec <= 0:
+            raise ValueError("search_timeout_sec must be positive and finite.")
         self.max_passes = max_passes
+        self.max_turns = max_turns
+        self.search_timeout_sec = search_timeout_sec
         self.holdout_ratio = holdout_ratio
         self.val_ratio = val_ratio
         self.seed = seed
@@ -99,7 +140,7 @@ DATA SPLITS:
 - `holdout` ({len(holdout)} examples): Blind check set. You may score `edited` vs `original` on `holdout`, but you will only receive the aggregate score (no raw examples).
 
 PROTOCOL (STRICT):
-You have a budget of {self.max_passes} `forward` passes.
+You have a budget of {self.max_passes} `forward` passes and {self.max_turns} total writer turns.
 In every turn, output a short `REASON:` explaining your hypothesis, followed by **EXACTLY ONE** fenced code block of type `forward`, `python`, or `finish`:
 
 1. `forward` block (costs 1 pass):
@@ -158,11 +199,19 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
             }
         ]
         final_report = ""
+        stop_reason = "forward_budget"
         turn_idx = 0
+        deadline = time.monotonic() + self.search_timeout_sec
 
         while passes_left > 0:
+            if turn_idx >= self.max_turns:
+                stop_reason = "writer_turn_budget"
+                break
             turn_idx += 1
-            raw_reply = self.writer.generate(system_prompt, messages)
+            raw_reply = _generate_before(self.writer, system_prompt, list(messages), deadline)
+            if raw_reply is None or time.monotonic() >= deadline:
+                stop_reason = "search_deadline"
+                break
             messages.append({"role": "assistant", "content": raw_reply})
 
             try:
@@ -186,6 +235,7 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
 
             if parsed.action_type == "finish":
                 final_report = parsed.payload
+                stop_reason = "writer_finished"
                 rec = TurnRecord(
                     turn=turn_idx,
                     passes_left=passes_left,
@@ -205,7 +255,11 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
             is_best = False
 
             if parsed.action_type == "python":
-                obs = kernel.run_python(parsed.payload)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stop_reason = "search_deadline"
+                    break
+                obs = kernel.run_python(parsed.payload, timeout_sec=remaining)
             elif parsed.action_type == "forward":
                 passes_left -= 1
                 try:
@@ -298,6 +352,9 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
             if self.on_turn:
                 self.on_turn(rec)
             messages.append({"role": "user", "content": f"OBSERVATION (passes_left={passes_left}):\n{obs}"})
+            if time.monotonic() >= deadline:
+                stop_reason = "search_deadline"
+                break
 
         # Restore best edited weights and run final blind valset evaluation
         kernel.restore_best_to_backend()
@@ -328,4 +385,5 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
             manifest=manifest,
             turns=turns,
             final_report=final_report,
+            stop_reason=stop_reason,
         )

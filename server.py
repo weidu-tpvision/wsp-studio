@@ -8,9 +8,9 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from wsp.optimizer import WSPOptimizer
+from wsp.optimizer import DEFAULT_MAX_TURNS, DEFAULT_SEARCH_TIMEOUT_SEC, WSPOptimizer
 from wsp.tasks.builtin import list_builtin_tasks, load_builtin_task
 from wsp.writers import BedrockWriter, GeminiWriter, MockWriter
 
@@ -35,7 +35,9 @@ class StartRunRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     aws_region: Optional[str] = None
     hf_token: Optional[str] = None
-    max_passes: int = 15
+    max_passes: int = Field(default=15, ge=0)
+    max_turns: int = Field(default=DEFAULT_MAX_TURNS, ge=1)
+    search_timeout_sec: float = Field(default=DEFAULT_SEARCH_TIMEOUT_SEC, gt=0, allow_inf_nan=False)
 
 
 @app.get("/")
@@ -109,17 +111,20 @@ def _execute_run(run_id: str, req: StartRunRequest) -> None:
             metric=metric,
             task_description=desc,
             max_passes=req.max_passes,
+            max_turns=req.max_turns,
+            search_timeout_sec=req.search_timeout_sec,
             run_dir=run_dir,
             on_turn=on_turn,
         )
         res = opt.compile(dataset)
-        state["status"] = "completed"
         state["holdout_before"] = res.holdout_score_before
         state["holdout_after"] = res.holdout_score_after
         state["val_before"] = res.val_score_before
         state["val_after"] = res.val_score_after
         state["manifest"] = res.manifest.to_dict()
         state["run_dir"] = res.run_dir
+        state["stop_reason"] = res.stop_reason
+        state["status"] = "completed"
     except Exception as exc:
         state["status"] = "error"
         state["error"] = str(exc)

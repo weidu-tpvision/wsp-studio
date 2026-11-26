@@ -140,7 +140,7 @@ class SandboxedKernel:
                 applied.append(name)
         return applied
 
-    def run_python(self, code: str) -> str:
+    def run_python(self, code: str, timeout_sec: float | None = None) -> str:
         """Execute a writer turn and import edits only after a successful exit."""
         # Guardrail: forbid gradient-descent / optimizer training loops
         forbidden = [".backward(", "torch.optim", "SFTTrainer", "Adam(", "SGD("]
@@ -148,6 +148,7 @@ class SandboxedKernel:
             if tok in code:
                 return f"ERROR: Gradient-based training ({tok}) is forbidden in Weight-Space Programming."
 
+        timeout = self.timeout_sec if timeout_sec is None else min(self.timeout_sec, timeout_sec)
         with tempfile.TemporaryDirectory(dir=self.run_dir) as candidate_dir:
             for meta in self.weight_index.values():
                 source = os.path.join(self.edited_dir, meta["file"])
@@ -156,17 +157,19 @@ class SandboxedKernel:
 
             name = "wsp-writer-" + uuid.uuid4().hex
             try:
-                proc = self._run_container(name, candidate_dir, code)
+                proc = self._run_container(name, candidate_dir, code, timeout)
             except FileNotFoundError as exc:
                 raise RuntimeError("Docker is required for writer Python turns.") from exc
             except subprocess.TimeoutExpired:
-                subprocess.run(
+                cleanup = subprocess.run(
                     ["docker", "rm", "--force", name],
                     capture_output=True,
+                    text=True,
                     timeout=15,
-                    check=True,
                 )
-                return f"ERROR: Python execution timed out after {self.timeout_sec}s."
+                if cleanup.returncode and "No such container" not in cleanup.stderr:
+                    raise RuntimeError(f"Could not stop the writer container: {cleanup.stderr.strip()}")
+                return f"ERROR: Python execution timed out after {timeout:.2f}s."
             if proc.returncode == 125:
                 raise RuntimeError(f"Could not start the writer container: {proc.stderr.strip()}")
 
@@ -189,7 +192,9 @@ class SandboxedKernel:
             out_parts.append(f"[Exit code: {proc.returncode}]")
         return "\n".join(out_parts) if out_parts else "(no output)"
 
-    def _run_container(self, name: str, candidate_dir: str, code: str) -> subprocess.CompletedProcess[str]:
+    def _run_container(
+        self, name: str, candidate_dir: str, code: str, timeout_sec: float
+    ) -> subprocess.CompletedProcess[str]:
         user = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "65534:65534"
         cmd = [
             "docker", "run", "--rm", "--interactive", "--name", name, "--pull", "never",
@@ -216,7 +221,7 @@ class SandboxedKernel:
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=self.timeout_sec,
+            timeout=timeout_sec,
         )
 
     def _accept_edits(self, candidate_dir: str) -> None:

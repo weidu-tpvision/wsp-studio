@@ -124,6 +124,7 @@ class RunResult:
     manifest: PatchManifest
     turns: list[TurnRecord] = field(default_factory=list)
     final_report: str = ""
+    stop_reason: str = ""
 
 
 MetricFn = Callable[[Any, Any, Example], tuple[float, str]]

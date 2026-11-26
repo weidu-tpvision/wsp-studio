@@ -33,6 +33,12 @@ weights and captured activations and write to its scratch and candidate-edit
 directories. Python output and practice feedback are sent to the configured
 writer provider. The default mock writer finishes without executing Python.
 
+`--max-passes` counts forward requests. `--max-turns` caps writer calls,
+including Python turns and malformed replies (default 100). `--search-timeout`
+limits the search to 900 seconds by default. A provider request already sent
+may finish on the provider side. Local model evaluation already underway,
+container cleanup, and final validation can extend the total run time.
+
 ### 1. Run via CLI
 With **Gemini**:
 ```bash

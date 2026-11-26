@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from threading import Event
 
 from wsp.backends.pytorch import PyTorchBackend
 from wsp.optimizer import WSPOptimizer
@@ -115,3 +116,40 @@ raise ValueError("failed writer turn")
     assert "[Exit code: 1]" in out, out
     assert not list((tmp_path / "edited").iterdir())
     assert (backend.get_tensor("fc.bias") == backend.get_tensor("fc.bias", edited=False)).all()
+
+
+def test_writer_turn_limit_includes_parse_errors(tmp_path):
+    backend, dataset, metric, desc = load_builtin_task("cnn_demo")
+    writer = MockWriter(script=["invalid reply"] * 5)
+    opt = WSPOptimizer(backend, writer, metric, desc, max_passes=1, max_turns=3, run_dir=tmp_path)
+
+    result = opt.compile(dataset)
+
+    assert writer.call_count == 3
+    assert result.passes_used == 0
+    assert result.stop_reason == "writer_turn_budget"
+    assert [turn.action_type for turn in result.turns] == ["error"] * 3
+
+
+def test_search_deadline_stops_waiting_for_writer(tmp_path):
+    backend, dataset, metric, desc = load_builtin_task("cnn_demo")
+    started = Event()
+    release = Event()
+    reply_sent = Event()
+
+    def respond(_messages):
+        started.set()
+        release.wait(timeout=5)
+        reply_sent.set()
+        return 'REASON: Done.\n```finish\n{}\n```'
+
+    writer = MockWriter(responder=respond)
+    opt = WSPOptimizer(backend, writer, metric, desc, search_timeout_sec=0.2, run_dir=tmp_path)
+    try:
+        result = opt.compile(dataset)
+        assert started.is_set()
+        assert not reply_sent.is_set()
+        assert writer.call_count == 1
+        assert result.stop_reason == "search_deadline"
+    finally:
+        release.set()

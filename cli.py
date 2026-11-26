@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 
-from wsp.optimizer import WSPOptimizer
+from wsp.optimizer import DEFAULT_MAX_TURNS, DEFAULT_SEARCH_TIMEOUT_SEC, WSPOptimizer
 from wsp.tasks.builtin import load_builtin_task
 from wsp.tasks.custom import load_task_from_python_file
 from wsp.writers import BedrockWriter, GeminiWriter, MockWriter
@@ -31,6 +31,8 @@ def main() -> int:
     parser.add_argument("--model", default=None, help="Writer model ID (e.g. gemini-2.5-pro or Bedrock modelId)")
     parser.add_argument("--region", default=None, help="AWS region for Bedrock")
     parser.add_argument("--max-passes", type=int, default=25, help="Forward-pass budget")
+    parser.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS, help="Total writer call budget")
+    parser.add_argument("--search-timeout", type=float, default=DEFAULT_SEARCH_TIMEOUT_SEC, help="Search deadline in seconds")
     parser.add_argument("--run-dir", default=None, help="Output directory for run artifacts and patch")
     args = parser.parse_args()
 
@@ -53,12 +55,15 @@ def main() -> int:
         metric=metric,
         task_description=desc,
         max_passes=args.max_passes,
+        max_turns=args.max_turns,
+        search_timeout_sec=args.search_timeout,
         run_dir=args.run_dir,
         on_turn=on_turn,
     )
     res = opt.compile(dataset)
     print("\n" + "=" * 60)
     print(f"Run complete: {res.run_dir}")
+    print(f"Search stopped: {res.stop_reason.replace('_', ' ')}")
     print(f"Holdout: {res.holdout_score_before:.4f} -> {res.holdout_score_after:.4f}")
     print(f"Valset : {res.val_score_before:.4f} -> {res.val_score_after:.4f}")
     print(f"Modified params: {res.manifest.modified_params:,} / {res.manifest.total_params:,}")
