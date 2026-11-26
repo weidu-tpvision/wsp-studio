@@ -39,6 +39,9 @@ limits the search to 900 seconds by default. A provider request already sent
 may finish on the provider side. Local model evaluation already underway,
 container cleanup, and final validation can extend the total run time.
 
+If you set `--run-dir`, use a new or empty directory for each run. The
+optimizer rejects a directory containing earlier runs or other files.
+
 ### 1. Run via CLI
 With **Gemini**:
 ```bash

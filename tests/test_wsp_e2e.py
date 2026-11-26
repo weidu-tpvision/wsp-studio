@@ -4,6 +4,8 @@ import os
 import tempfile
 from threading import Event
 
+import pytest
+
 from wsp.backends.pytorch import PyTorchBackend
 from wsp.optimizer import WSPOptimizer
 from wsp.tasks.builtin import SmallPatternCNN, load_builtin_task
@@ -78,6 +80,13 @@ def test_e2e_pytorch_cnn_wsp_and_patch_roundtrip():
         fresh_backend.apply_patch(patch_dir, verify_hashes=True)
         reloaded_eval = fresh_backend.forward(dataset, metric, split="valset", use_edited=True)
         assert reloaded_eval.score == 1.0
+
+        rerun_writer = MockWriter()
+        rerun = WSPOptimizer(fresh_backend, rerun_writer, metric, desc, run_dir=tmpdir)
+        with pytest.raises(ValueError, match="Run directory is not empty"):
+            rerun.compile(dataset)
+        assert rerun_writer.call_count == 0
+        assert fresh_backend.forward(dataset, metric, use_edited=True).score == 1.0
 
 
 def test_sandbox_blocks_gradient_training():

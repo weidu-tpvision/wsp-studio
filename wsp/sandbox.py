@@ -91,10 +91,18 @@ class SandboxedKernel:
         self._init_workspace()
 
     def _init_workspace(self) -> None:
-        for d in (self.work_dir, self.base_dir, self.activations_dir, self.edited_dir, self.best_dir):
-            os.makedirs(d, exist_ok=True)
+        os.makedirs(self.run_dir, exist_ok=True)
+        with os.scandir(self.run_dir) as entries:
+            if next(entries, None) is not None:
+                raise ValueError(f"Run directory is not empty: {self.run_dir}. Choose a fresh directory.")
+        try:
+            os.mkdir(self.work_dir)
+        except FileExistsError as exc:
+            raise ValueError(f"Run directory is already in use: {self.run_dir}. Choose a fresh directory.") from exc
+        for directory in (self.base_dir, self.activations_dir, self.edited_dir, self.best_dir):
+            os.mkdir(directory)
 
-        self.weight_index = {}
+        self.backend.reset_edits()
         for idx, info in enumerate(self.backend.list_tensors()):
             fname = f"w_{idx:04d}.npy"
             arr = self.backend.get_tensor(info.name, edited=False)
