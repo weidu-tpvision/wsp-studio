@@ -21,6 +21,18 @@ Activate the virtual environment:
 source .venv/bin/activate
 ```
 
+Writer Python turns use a local Linux Docker engine (Docker Desktop in Linux
+container mode on Windows). Build the runner image before starting live runs:
+
+```bash
+docker build -t wsp-studio-writer:local sandbox
+```
+
+Each turn uses a fresh container with no network. It can read the run's
+weights and captured activations and write to its scratch and candidate-edit
+directories. Python output and practice feedback are sent to the configured
+writer provider. The default mock writer finishes without executing Python.
+
 ### 1. Run via CLI
 With **Gemini**:
 ```bash
@@ -72,4 +84,7 @@ the built-in tasks. Use the CLI with `--task-file` to run a trusted custom task.
 ```bash
 pytest -v
 ```
+
+Run the tests with access to the same Docker engine and runner image. The CNN
+round-trip test executes its scripted weight edit in the container.
 

@@ -87,3 +87,31 @@ def test_sandbox_blocks_gradient_training():
         kernel = SandboxedKernel(backend, tmpdir)
         out = kernel.run_python("loss.backward()\n")
         assert "forbidden" in out.lower()
+
+
+def test_writer_container_isolates_environment_and_rejects_failed_edits(monkeypatch, tmp_path):
+    from wsp.sandbox import SandboxedKernel
+
+    monkeypatch.setenv("WSP_TEST_HOST_ONLY", "host")
+    backend, _, _, _ = load_builtin_task("cnn_demo")
+    kernel = SandboxedKernel(backend, str(tmp_path))
+    out = kernel.run_python("""
+import socket
+assert "WSP_TEST_HOST_ONLY" not in os.environ
+assert [name for _, name in socket.if_nameindex()] == ["lo"]
+assert os.statvfs("/").f_flag & os.ST_RDONLY
+assert os.statvfs(_BASE_DIR).f_flag & os.ST_RDONLY
+assert os.statvfs("/wsp/activations").f_flag & os.ST_RDONLY
+save_note("test note")
+print("isolation checks passed")
+""")
+    assert "isolation checks passed" in out, out
+    assert (tmp_path / "work" / "notes.md").read_text().strip() == "test note"
+
+    out = kernel.run_python("""
+save_edit("fc.bias", np.zeros(3))
+raise ValueError("failed writer turn")
+""")
+    assert "[Exit code: 1]" in out, out
+    assert not list((tmp_path / "edited").iterdir())
+    assert (backend.get_tensor("fc.bias") == backend.get_tensor("fc.bias", edited=False)).all()

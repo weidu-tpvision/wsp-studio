@@ -233,7 +233,7 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
                             target_examples = trainset
                         include_examples = True
 
-                    act_dir = os.path.join(self.run_dir, f"fwd_{turn_idx}") if capture_layers else None
+                    act_dir = os.path.join(kernel.activations_dir, f"fwd_{turn_idx}") if capture_layers else None
                     results_payload: dict[str, Any] = {"passes_left": passes_left}
 
                     if model_choice in ("original", "both"):
@@ -272,6 +272,13 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
                             is_best = True
                             results_payload["new_best"] = True
 
+                    for variant in ("original", "edited"):
+                        if variant in results_payload:
+                            summary = results_payload[variant]
+                            summary["activation_files"] = {
+                                layer: os.path.relpath(path, kernel.activations_dir).replace(os.sep, "/")
+                                for layer, path in summary["activation_files"].items()
+                            }
                     obs = json.dumps(results_payload, indent=2)
             else:
                 obs = f"Unknown action type: {parsed.action_type}"

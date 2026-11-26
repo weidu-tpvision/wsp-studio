@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
-import sys
+import tempfile
+import uuid
 from typing import Any
 
 import numpy as np
@@ -12,15 +14,16 @@ import numpy as np
 from wsp.backends.base import StudentBackend
 
 
-_PRELUDE_TEMPLATE = '''
+_WRITER_IMAGE = "wsp-studio-writer:local"
+
+_PRELUDE = '''
 import json
 import os
 import numpy as np
 
-_SANDBOX_ROOT = {sandbox_root!r}
-_BASE_DIR = os.path.join(_SANDBOX_ROOT, "weights_base")
-_EDITED_DIR = os.path.join(_SANDBOX_ROOT, "edited")
-_INDEX_PATH = os.path.join(_SANDBOX_ROOT, "weight_index.json")
+_BASE_DIR = "/wsp/weights_base"
+_EDITED_DIR = "/wsp/edited"
+_INDEX_PATH = "/wsp/weight_index.json"
 
 with open(_INDEX_PATH, "r", encoding="utf-8") as _f:
     _WEIGHT_INDEX = json.load(_f)
@@ -31,7 +34,7 @@ def list_weights():
 
 def _safe_file(name: str) -> str:
     if name not in _WEIGHT_INDEX:
-        raise KeyError(f"Unknown weight tensor: {{name!r}}. Call list_weights() to see valid names.")
+        raise KeyError(f"Unknown weight tensor: {name!r}. Call list_weights() to see valid names.")
     return _WEIGHT_INDEX[name]["file"]
 
 def load_weight(name: str, edited: bool = True) -> np.ndarray:
@@ -48,11 +51,11 @@ def save_edit(name: str, arr: np.ndarray) -> str:
     expected_shape = tuple(_WEIGHT_INDEX[name]["shape"])
     arr = np.asarray(arr)
     if arr.shape != expected_shape:
-        raise ValueError(f"Shape mismatch for {{name}}: expected {{expected_shape}}, got {{arr.shape}}")
+        raise ValueError(f"Shape mismatch for {name}: expected {expected_shape}, got {arr.shape}")
     os.makedirs(_EDITED_DIR, exist_ok=True)
     out_path = os.path.join(_EDITED_DIR, fname)
     np.save(out_path, arr)
-    return f"Saved edit for {{name}} ({{arr.size}} entries) -> edited/{{fname}}"
+    return f"Saved edit for {name} ({arr.size} entries) -> edited/{fname}"
 
 def reset_edits() -> str:
     """Remove all pending edits and revert to base weights."""
@@ -63,31 +66,32 @@ def reset_edits() -> str:
 
 def load_act(path: str) -> np.ndarray:
     """Load a captured activation .npy file from the sandbox."""
-    full = path if os.path.isabs(path) else os.path.join(_SANDBOX_ROOT, path)
-    return np.load(full)
+    return np.load(os.path.join("/wsp/activations", path))
 
 def save_note(text: str) -> None:
-    with open(os.path.join(_SANDBOX_ROOT, "notes.md"), "a", encoding="utf-8") as f:
+    with open("/scratch/notes.md", "a", encoding="utf-8") as f:
         f.write(text.rstrip() + "\\n")
 '''
 
 
 class SandboxedKernel:
-    """Isolated Python execution workspace for Weight-Space Programming."""
+    """Run writer turns in a Linux container with only run-specific mounts."""
 
     def __init__(self, backend: StudentBackend, run_dir: str, timeout_sec: int = 60) -> None:
         self.backend = backend
         self.run_dir = os.path.abspath(run_dir)
         self.work_dir = os.path.join(self.run_dir, "work")
         self.base_dir = os.path.join(self.run_dir, "weights_base")
+        self.activations_dir = os.path.join(self.run_dir, "activations")
         self.edited_dir = os.path.join(self.run_dir, "edited")
         self.best_dir = os.path.join(self.run_dir, "best")
+        self.index_path = os.path.join(self.run_dir, "weight_index.json")
         self.timeout_sec = timeout_sec
         self.weight_index: dict[str, dict[str, Any]] = {}
         self._init_workspace()
 
     def _init_workspace(self) -> None:
-        for d in (self.run_dir, self.work_dir, self.base_dir, self.edited_dir, self.best_dir):
+        for d in (self.work_dir, self.base_dir, self.activations_dir, self.edited_dir, self.best_dir):
             os.makedirs(d, exist_ok=True)
 
         self.weight_index = {}
@@ -106,7 +110,7 @@ class SandboxedKernel:
                 "std": round(info.std, 6),
             }
 
-        with open(os.path.join(self.run_dir, "weight_index.json"), "w", encoding="utf-8") as f:
+        with open(self.index_path, "w", encoding="utf-8") as f:
             json.dump(self.weight_index, f, indent=2)
 
     def snapshot_best(self) -> None:
@@ -137,39 +141,43 @@ class SandboxedKernel:
         return applied
 
     def run_python(self, code: str) -> str:
-        """Execute Writer Python code in an isolated subprocess and sync edits."""
+        """Execute a writer turn and import edits only after a successful exit."""
         # Guardrail: forbid gradient-descent / optimizer training loops
         forbidden = [".backward(", "torch.optim", "SFTTrainer", "Adam(", "SGD("]
         for tok in forbidden:
             if tok in code:
                 return f"ERROR: Gradient-based training ({tok}) is forbidden in Weight-Space Programming."
 
-        script_path = os.path.join(self.work_dir, "_turn_script.py")
-        prelude = _PRELUDE_TEMPLATE.format(sandbox_root=self.run_dir)
-        with open(script_path, "w", encoding="utf-8") as f:
-            f.write(prelude + "\n\n" + code + "\n")
+        with tempfile.TemporaryDirectory(dir=self.run_dir) as candidate_dir:
+            for meta in self.weight_index.values():
+                source = os.path.join(self.edited_dir, meta["file"])
+                if os.path.isfile(source):
+                    shutil.copyfile(source, os.path.join(candidate_dir, meta["file"]))
 
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": self.work_dir,
-            "PYTHONNOUSERSITE": "1",
-            # Block outbound network inside sandboxed Python
-            "HTTP_PROXY": "http://127.0.0.1:0",
-            "HTTPS_PROXY": "http://127.0.0.1:0",
-        }
-        try:
-            proc = subprocess.run(
-                [sys.executable, script_path],
-                cwd=self.work_dir,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_sec,
-            )
-        except subprocess.TimeoutExpired:
-            return f"ERROR: Python execution timed out after {self.timeout_sec}s."
+            name = "wsp-writer-" + uuid.uuid4().hex
+            try:
+                proc = self._run_container(name, candidate_dir, code)
+            except FileNotFoundError as exc:
+                raise RuntimeError("Docker is required for writer Python turns.") from exc
+            except subprocess.TimeoutExpired:
+                subprocess.run(
+                    ["docker", "rm", "--force", name],
+                    capture_output=True,
+                    timeout=15,
+                    check=True,
+                )
+                return f"ERROR: Python execution timed out after {self.timeout_sec}s."
+            if proc.returncode == 125:
+                raise RuntimeError(f"Could not start the writer container: {proc.stderr.strip()}")
 
-        applied = self.sync_edited_to_backend()
+            applied = []
+            if proc.returncode == 0:
+                try:
+                    self._accept_edits(candidate_dir)
+                except (OSError, ValueError) as exc:
+                    return f"ERROR: Writer edits were rejected: {exc}"
+                applied = self.sync_edited_to_backend()
+
         out_parts = []
         if proc.stdout.strip():
             out_parts.append(proc.stdout.strip())
@@ -180,3 +188,64 @@ class SandboxedKernel:
         if proc.returncode != 0:
             out_parts.append(f"[Exit code: {proc.returncode}]")
         return "\n".join(out_parts) if out_parts else "(no output)"
+
+    def _run_container(self, name: str, candidate_dir: str, code: str) -> subprocess.CompletedProcess[str]:
+        user = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "65534:65534"
+        cmd = [
+            "docker", "run", "--rm", "--interactive", "--name", name, "--pull", "never",
+            "--network", "none", "--read-only", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--user", user,
+            "--memory", "4g", "--memory-swap", "4g", "--cpus", "2", "--pids-limit", "64",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
+            "--workdir", "/scratch", "--env", "HOME=/scratch", "--env", "OPENBLAS_NUM_THREADS=1",
+        ]
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+            cmd.extend(["--env", f"{key}=", "--env", f"{key.lower()}="])
+        for source, target, read_only in (
+            (self.work_dir, "/scratch", False),
+            (self.base_dir, "/wsp/weights_base", True),
+            (self.activations_dir, "/wsp/activations", True),
+            (self.index_path, "/wsp/weight_index.json", True),
+            (candidate_dir, "/wsp/edited", False),
+        ):
+            cmd.extend(["--mount", f'type=bind,"source={source}",target={target}' + (",readonly" if read_only else "")])
+        cmd.extend([_WRITER_IMAGE, "python", "-I", "-"])
+        return subprocess.run(
+            cmd,
+            input=_PRELUDE + "\n\n" + code + "\n",
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=self.timeout_sec,
+        )
+
+    def _accept_edits(self, candidate_dir: str) -> None:
+        valid_files = set()
+        for meta in self.weight_index.values():
+            filename = meta["file"]
+            path = os.path.join(candidate_dir, filename)
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            reparse_point = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if not stat.S_ISREG(info.st_mode) or reparse_point or info.st_nlink != 1:
+                raise ValueError(f"{filename} must be a regular file")
+            if info.st_size > meta["size"] * 16 + 10_240:
+                raise ValueError(f"{filename} is too large for its tensor")
+            arr = np.load(path, allow_pickle=False, mmap_mode="r")
+            if not isinstance(arr, np.ndarray):
+                arr.close()
+                raise ValueError(f"{filename} must be a NumPy array")
+            if arr.shape != tuple(meta["shape"]) or arr.dtype.kind not in "biufc":
+                raise ValueError(f"{filename} has an invalid shape or dtype")
+            del arr
+            valid_files.add(filename)
+
+        for meta in self.weight_index.values():
+            filename = meta["file"]
+            destination = os.path.join(self.edited_dir, filename)
+            if filename in valid_files:
+                os.replace(os.path.join(candidate_dir, filename), destination)
+            elif os.path.exists(destination):
+                os.remove(destination)
