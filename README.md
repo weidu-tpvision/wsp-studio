@@ -42,6 +42,12 @@ container cleanup, and final validation can extend the total run time.
 If you set `--run-dir`, use a new or empty directory for each run. The
 optimizer rejects a directory containing earlier runs or other files.
 
+Use at least three distinct example IDs for the automatic split. For a
+benchmark, pass an independent test set as `valset` to
+`WSPOptimizer.compile(dataset, valset=test_examples)`. The optimizer scores
+that set only after it selects a checkpoint on the holdout. Explicit splits
+must be nonempty and use distinct IDs.
+
 ### 1. Run via CLI
 With **Gemini**:
 ```bash

@@ -7,7 +7,7 @@ from threading import Event
 import pytest
 
 from wsp.backends.pytorch import PyTorchBackend
-from wsp.optimizer import WSPOptimizer
+from wsp.optimizer import WSPOptimizer, split_dataset
 from wsp.tasks.builtin import SmallPatternCNN, load_builtin_task
 from wsp.writers.mock import MockWriter
 
@@ -162,3 +162,38 @@ def test_search_deadline_stops_waiting_for_writer(tmp_path):
         assert result.stop_reason == "search_deadline"
     finally:
         release.set()
+
+
+def test_splits_reject_too_few_examples_empty_splits_and_overlap():
+    _, dataset, _, _ = load_builtin_task("cnn_demo")
+
+    with pytest.raises(ValueError, match="enough distinct examples"):
+        split_dataset(dataset[:2])
+    with pytest.raises(ValueError, match="valset must contain at least one"):
+        split_dataset(dataset, valset=[])
+    with pytest.raises(ValueError, match="appears more than once"):
+        split_dataset(dataset, holdout=dataset[:2], valset=dataset[1:3])
+
+
+def test_explicit_validation_is_only_scored_after_search(tmp_path):
+    backend, dataset, metric, desc = load_builtin_task("cnn_demo")
+    valset = dataset[:2]
+    scored_ids = []
+    validation_ids = {example.id for example in valset}
+
+    def track_metric(prediction, target, example):
+        scored_ids.append(example.id)
+        return metric(prediction, target, example)
+
+    def respond(_messages):
+        assert validation_ids.isdisjoint(scored_ids)
+        if writer.call_count == 1:
+            return 'REASON: Score the candidate.\n```forward\n{"model":"both"}\n```'
+        return 'REASON: Done.\n```finish\n{}\n```'
+
+    writer = MockWriter(responder=respond)
+    opt = WSPOptimizer(backend, writer, track_metric, desc, run_dir=tmp_path)
+    result = opt.compile(dataset, valset=valset)
+
+    assert result.stop_reason == "writer_finished"
+    assert scored_ids[-4:] == [example.id for example in valset] * 2

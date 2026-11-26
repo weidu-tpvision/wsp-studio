@@ -56,17 +56,56 @@ def split_dataset(
     holdout_ratio: float = 0.25,
     val_ratio: float = 0.25,
     seed: int = 42,
+    *,
+    trainset: list[Example] | None = None,
+    holdout: list[Example] | None = None,
+    valset: list[Example] | None = None,
 ) -> tuple[list[Example], list[Example], list[Example]]:
-    """Split dataset into (trainset, holdout, valset)."""
-    items = list(dataset)
+    """Build nonempty, disjoint splits, preserving explicitly supplied examples."""
+    splits = {"trainset": trainset, "holdout": holdout, "valset": valset}
+    used_ids: set[str] = set()
+    for name, examples in splits.items():
+        if examples is None:
+            continue
+        if not examples:
+            raise ValueError(f"{name} must contain at least one example.")
+        for example in examples:
+            if example.id in used_ids:
+                raise ValueError(f"Example ID {example.id!r} appears more than once across evaluation splits.")
+            used_ids.add(example.id)
+
+    missing = [name for name in ("valset", "holdout", "trainset") if splits[name] is None]
+    items: list[Example] = []
+    if missing:
+        seen = used_ids.copy()
+        for example in dataset:
+            if example.id in used_ids:
+                continue
+            if example.id in seen:
+                raise ValueError(f"Dataset example ID {example.id!r} is duplicated.")
+            seen.add(example.id)
+            items.append(example)
+        if len(items) < len(missing):
+            raise ValueError("Provide enough distinct examples for nonempty trainset, holdout, and valset splits.")
+
     rng = random.Random(seed)
     rng.shuffle(items)
-    n = len(items)
-    n_val = max(1, int(round(n * val_ratio))) if n >= 3 else 0
-    n_hold = max(1, int(round(n * holdout_ratio))) if n - n_val >= 2 else 0
-    valset = items[:n_val]
-    holdout = items[n_val : n_val + n_hold]
-    trainset = items[n_val + n_hold :]
+    ratios = {"valset": val_ratio, "holdout": holdout_ratio}
+    offset = 0
+    for index, name in enumerate(missing):
+        groups_left = len(missing) - index - 1
+        available = len(items) - offset - groups_left
+        count = available
+        if groups_left:
+            ratio = ratios[name]
+            if not math.isfinite(ratio) or not 0 <= ratio <= 1:
+                raise ValueError(f"The {name} split ratio must be between 0 and 1.")
+            count = min(max(1, round(len(items) * ratio)), available)
+        splits[name] = items[offset : offset + count]
+        offset += count
+
+    trainset, holdout, valset = splits["trainset"], splits["holdout"], splits["valset"]
+    assert trainset and holdout and valset
     return trainset, holdout, valset
 
 
@@ -169,19 +208,16 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
         holdout: Optional[list[Example]] = None,
         valset: Optional[list[Example]] = None,
     ) -> RunResult:
-        if trainset is None or holdout is None or valset is None:
-            tr, ho, va = split_dataset(dataset, self.holdout_ratio, self.val_ratio, self.seed)
-            trainset = trainset if trainset is not None else tr
-            holdout = holdout if holdout is not None else ho
-            valset = valset if valset is not None else va
+        trainset, holdout, valset = split_dataset(
+            dataset, self.holdout_ratio, self.val_ratio, self.seed,
+            trainset=trainset, holdout=holdout, valset=valset,
+        )
 
         train_by_id = {ex.id: ex for ex in trainset}
         kernel = SandboxedKernel(self.backend, self.run_dir)
         system_prompt = self._build_system_prompt(trainset, holdout)
 
-        # Baseline holdout & valset scores (before optimization)
-        check_split = holdout if holdout else trainset
-        base_holdout_res = self.backend.forward(check_split, self.metric, split="holdout", use_edited=False)
+        base_holdout_res = self.backend.forward(holdout, self.metric, split="holdout", use_edited=False)
         holdout_before = base_holdout_res.score
         best_holdout = holdout_before
         kernel.snapshot_best()
@@ -275,7 +311,7 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
                     ex_ids = cmd.get("examples")
 
                     if split_name == "holdout":
-                        target_examples = holdout if holdout else trainset
+                        target_examples = holdout
                         capture_layers = None  # Never leak raw holdout activations
                         include_examples = False
                     else:
@@ -316,7 +352,7 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
                         ho_eval = (
                             res_edit
                             if split_name == "holdout"
-                            else self.backend.forward(check_split, self.metric, split="holdout", use_edited=True)
+                            else self.backend.forward(holdout, self.metric, split="holdout", use_edited=True)
                         )
                         holdout_score_now = ho_eval.score
                         results_payload["blind_holdout_score"] = round(holdout_score_now, 4)
@@ -358,9 +394,8 @@ In every turn, output a short `REASON:` explaining your hypothesis, followed by 
 
         # Restore best edited weights and run final blind valset evaluation
         kernel.restore_best_to_backend()
-        eval_val = valset if valset else check_split
-        val_before_res = self.backend.forward(eval_val, self.metric, split="valset", use_edited=False)
-        val_after_res = self.backend.forward(eval_val, self.metric, split="valset", use_edited=True)
+        val_before_res = self.backend.forward(valset, self.metric, split="valset", use_edited=False)
+        val_after_res = self.backend.forward(valset, self.metric, split="valset", use_edited=True)
 
         patch_dir = os.path.join(self.run_dir, "patch")
         manifest = self.backend.export_patch(
