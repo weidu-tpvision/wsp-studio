@@ -139,8 +139,6 @@
         </select>
       </div>
       <div>
-        <label>Custom Python Task File (optional, overrides above)</label>
-        <input id="task_file" placeholder="/path/to/my_cnn_task.py" />
       </div>
       <div>
         <label>Writer LLM Provider</label>
@@ -211,7 +209,6 @@
 
       const payload = {
         task_id: document.getElementById("task_id").value,
-        task_file: document.getElementById("task_file").value.trim() || null,
         writer_provider: document.getElementById("writer_provider").value,
         writer_model: document.getElementById("writer_model").value.trim() || null,
         gemini_api_key: document.getElementById("gemini_api_key").value.trim() || null,

@@ -8,11 +8,10 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from wsp.optimizer import WSPOptimizer
 from wsp.tasks.builtin import list_builtin_tasks, load_builtin_task
-from wsp.tasks.custom import load_task_from_python_file
 from wsp.writers import BedrockWriter, GeminiWriter, MockWriter
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -28,8 +27,9 @@ RUNS: dict[str, dict[str, Any]] = {}
 
 
 class StartRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     task_id: str = "cnn_demo"
-    task_file: Optional[str] = None
     writer_provider: str = "gemini"  # gemini | bedrock | mock
     writer_model: Optional[str] = None
     gemini_api_key: Optional[str] = None
@@ -79,10 +79,7 @@ def _execute_run(run_id: str, req: StartRunRequest) -> None:
         if req.hf_token:
             os.environ["HF_TOKEN"] = req.hf_token
 
-        if req.task_file:
-            backend, dataset, metric, desc = load_task_from_python_file(req.task_file)
-        else:
-            backend, dataset, metric, desc = load_builtin_task(req.task_id)
+        backend, dataset, metric, desc = load_builtin_task(req.task_id)
 
         state["model_id"] = backend.model_id
         state["total_params"] = backend.total_params()
@@ -134,7 +131,7 @@ def start_run(req: StartRunRequest):
     RUNS[run_id] = {
         "run_id": run_id,
         "status": "running",
-        "task_id": req.task_file or req.task_id,
+        "task_id": req.task_id,
         "writer": f"{req.writer_provider}:{req.writer_model or 'default'}",
         "passes_left": req.max_passes,
         "max_passes": req.max_passes,

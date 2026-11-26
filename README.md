@@ -62,8 +62,11 @@ python cli.py --task-file my_cnn_task.py --writer gemini --max-passes 20
 
 ### 3. Launch the Web UI
 ```bash
-uvicorn server:app --host 0.0.0.0 --port 8765
+uvicorn server:app --host 127.0.0.1 --port 8765
 ```
+
+Open `http://127.0.0.1:8765`. The web UI is intended for local use and supports
+the built-in tasks. Use the CLI with `--task-file` to run a trusted custom task.
 
 ## Running Tests
 ```bash
