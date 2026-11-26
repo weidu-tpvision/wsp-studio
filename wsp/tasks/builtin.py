@@ -148,13 +148,23 @@ def _functiongemma_dataset() -> list[Example]:
     ]
 
 
+_FUNCTIONGEMMA_SEARCH_CALL = re.compile(
+    r"<start_function_call>\s*call:(?P<tool>[a-zA-Z_]\w*)\s*\{\s*query\s*:\s*"
+    r"<escape>(?P<query>(?:(?!<escape>).)*)<escape>\s*\}\s*<end_function_call>"
+    r"\s*(?:<start_function_response>\s*)?(?:(?:<end_of_turn>|<eos>|<pad>)\s*)*",
+    re.DOTALL,
+)
+
+
 def _tool_metric(pred: Any, target: Any, ex: Example) -> tuple[float, str]:
-    text = str(pred)
+    text = str(pred).strip()
     expected = str(target)
-    other = "search_web" if expected == "search_knowledge_base" else "search_knowledge_base"
-    if expected in text and other not in text:
-        return 1.0, f"Called {expected} correctly."
-    return 0.0, f"Expected {expected}, got: {text[:160]}"
+    call = _FUNCTIONGEMMA_SEARCH_CALL.fullmatch(text)
+    if call is None or not call["query"].strip():
+        return 0.0, f"Expected one {expected} call with a nonempty query, got: {text[:160]}"
+    if call["tool"] != expected:
+        return 0.0, f"Expected {expected}, got {call['tool']}."
+    return 1.0, f"Called {expected} correctly."
 
 
 def _qwen_math_dataset() -> list[Example]:
