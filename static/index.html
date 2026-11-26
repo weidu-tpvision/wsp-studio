@@ -150,7 +150,7 @@
       </div>
       <div>
         <label>Writer Model ID</label>
-        <input id="writer_model" value="gemini-2.5-pro" />
+        <input id="writer_model" value="gemini-3.1-pro-preview" />
       </div>
       <div id="gemini_key_wrap">
         <label>GEMINI_API_KEY (optional if set in env)</label>
@@ -195,7 +195,7 @@
       const p = document.getElementById("writer_provider").value;
       document.getElementById("gemini_key_wrap").style.display = p === "gemini" ? "block" : "none";
       document.getElementById("bedrock_region_wrap").style.display = p === "bedrock" ? "block" : "none";
-      if (p === "gemini") document.getElementById("writer_model").value = "gemini-2.5-pro";
+      if (p === "gemini") document.getElementById("writer_model").value = "gemini-3.1-pro-preview";
       if (p === "bedrock") document.getElementById("writer_model").value = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
       if (p === "mock") document.getElementById("writer_model").value = "mock";
     }

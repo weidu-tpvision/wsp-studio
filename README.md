@@ -10,7 +10,7 @@ A modular, model-agnostic Weight-Space Programming (WSP) harness inspired by MIT
   - `HFBackend`: Any HuggingFace `AutoModelForCausalLM` (e.g., `google/functiongemma-270m-it`, `Qwen/Qwen3.5-0.8B`).
   - `NpzBackend`: Lightweight NumPy MLP/policy networks.
 - **Writer LLM Providers (`wsp/writers/`):**
-  - `GeminiWriter`: Uses `GEMINI_API_KEY` (`gemini-2.5-pro`, `gemini-2.5-flash`, etc.).
+  - `GeminiWriter`: Uses `GEMINI_API_KEY` and defaults to `gemini-3.1-pro-preview`.
   - `BedrockWriter`: Uses `boto3` AWS Bedrock Runtime `converse` API.
 - **Data Hygiene & Patching:** Automatic `trainset` / blind `holdout` / hidden `valset` splits, isolated Python sandbox, and SHA-256-verified `manifest.json` + `edit.npz` patch export.
 
@@ -52,7 +52,7 @@ must be nonempty and use distinct IDs.
 With **Gemini**:
 ```bash
 export GEMINI_API_KEY="your-key"
-python cli.py --task cnn_demo --writer gemini --model gemini-2.5-pro --max-passes 15
+python cli.py --task cnn_demo --writer gemini --max-passes 15
 ```
 
 With **AWS Bedrock**:

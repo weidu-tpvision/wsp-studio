@@ -9,6 +9,9 @@ from typing import Any, Optional
 from wsp.writers.base import WriterLLM
 
 
+DEFAULT_GEMINI_MODEL = "gemini-3.1-pro-preview"
+
+
 class GeminiWriter(WriterLLM):
     """Writer LLM backed by Google Gemini API (GEMINI_API_KEY)."""
 
@@ -16,9 +19,9 @@ class GeminiWriter(WriterLLM):
 
     def __init__(
         self,
-        model: str = "gemini-2.5-pro",
+        model: str = DEFAULT_GEMINI_MODEL,
         api_key: Optional[str] = None,
-        temperature: float = 0.2,
+        temperature: Optional[float] = None,
         max_output_tokens: int = 8192,
     ) -> None:
         self.model = model
@@ -39,13 +42,13 @@ class GeminiWriter(WriterLLM):
             role = "model" if msg["role"] == "assistant" else "user"
             contents.append({"role": role, "parts": [{"text": msg["content"]}]})
 
+        generation_config: dict[str, Any] = {"maxOutputTokens": self.max_output_tokens}
+        if self.temperature is not None:
+            generation_config["temperature"] = self.temperature
         body = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {
-                "temperature": self.temperature,
-                "maxOutputTokens": self.max_output_tokens,
-            },
+            "generationConfig": generation_config,
         }
         req = urllib.request.Request(
             url,

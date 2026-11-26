@@ -8,11 +8,12 @@ from wsp.optimizer import DEFAULT_MAX_TURNS, DEFAULT_SEARCH_TIMEOUT_SEC, WSPOpti
 from wsp.tasks.builtin import load_builtin_task
 from wsp.tasks.custom import load_task_from_python_file
 from wsp.writers import BedrockWriter, GeminiWriter, MockWriter
+from wsp.writers.gemini import DEFAULT_GEMINI_MODEL
 
 
 def build_writer(args: argparse.Namespace):
     if args.writer == "gemini":
-        return GeminiWriter(model=args.model or "gemini-2.5-pro")
+        return GeminiWriter(model=args.model or DEFAULT_GEMINI_MODEL)
     if args.writer == "bedrock":
         return BedrockWriter(
             model_id=args.model or "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -28,7 +29,7 @@ def main() -> int:
     parser.add_argument("--task", default="cnn_demo", help="Builtin task id: cnn_demo | functiongemma_tools | qwen_math")
     parser.add_argument("--task-file", default=None, help="Path to a custom Python file defining load_task()")
     parser.add_argument("--writer", default="gemini", choices=["gemini", "bedrock", "mock"], help="Writer LLM provider")
-    parser.add_argument("--model", default=None, help="Writer model ID (e.g. gemini-2.5-pro or Bedrock modelId)")
+    parser.add_argument("--model", default=None, help=f"Writer model ID (Gemini default: {DEFAULT_GEMINI_MODEL})")
     parser.add_argument("--region", default=None, help="AWS region for Bedrock")
     parser.add_argument("--max-passes", type=int, default=25, help="Forward-pass budget")
     parser.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS, help="Total writer call budget")

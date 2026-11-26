@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from wsp.optimizer import DEFAULT_MAX_TURNS, DEFAULT_SEARCH_TIMEOUT_SEC, WSPOptimizer
 from wsp.tasks.builtin import list_builtin_tasks, load_builtin_task
 from wsp.writers import BedrockWriter, GeminiWriter, MockWriter
+from wsp.writers.gemini import DEFAULT_GEMINI_MODEL
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -89,7 +90,7 @@ def _execute_run(run_id: str, req: StartRunRequest) -> None:
 
         if req.writer_provider == "gemini":
             writer = GeminiWriter(
-                model=req.writer_model or "gemini-2.5-pro",
+                model=req.writer_model or DEFAULT_GEMINI_MODEL,
                 api_key=req.gemini_api_key or None,
             )
         elif req.writer_provider == "bedrock":
